@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist layered wallet cards logo -->
+    <path
+        android:fillColor="#9B82F3"
+        android:pathData="M28,44 C28,39.58 31.58,36 36,36 L72,36 C76.42,36 80,39.58 80,44 L80,50 L28,50 Z" />
+    <path
+        android:fillColor="#D4C5FF"
+        android:pathData="M26,48 C26,43.58 29.58,40 34,40 L74,40 C78.42,40 82,43.58 82,48 L82,66 C82,70.42 78.42,74 74,74 L34,74 C29.58,74 26,70.42 26,66 Z" />
+    <path
+        android:fillColor="#23183D"
+        android:pathData="M62,53 L82,53 L82,61 L62,61 C59.79,61 58,59.21 58,57 C58,54.79 59.79,53 62,53 Z" />
+    <path
+        android:fillColor="#EDE6FF"
+        android:pathData="M64,57m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+</vector>

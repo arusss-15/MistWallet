@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             Surface(
                 modifier = Modifier.fillMaxSize(),
-                color = Color(0xFF0E0A18)
+                color = Color(0xFF140E24)
             ) {
                 NWalletApp()
             }
