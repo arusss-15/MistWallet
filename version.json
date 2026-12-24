@@ -2,5 +2,5 @@
   "versionCode": 5,
   "versionName": "1.4",
   "releaseNotes": "Added persistent local storage so your data never resets, plus an automatic GitHub update checker.",
-  "downloadUrl": "https://github.com/YOUR_USERNAME/YOUR_REPO/releases/latest"
+  "downloadUrl": "https://github.com/arusss-15/MistWallet/releases/latest"
 }
