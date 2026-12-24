@@ -58,8 +58,8 @@ import java.net.URL
 // Replace YOUR_USERNAME and YOUR_REPO with your actual GitHub username and repository name
 private const val CURRENT_VERSION_CODE = 5
 private const val CURRENT_VERSION_NAME = "1.4"
-private const val REPO_URL = "https://github.com/YOUR_USERNAME/YOUR_REPO"
-private const val VERSION_CHECK_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/version.json"
+private const val REPO_URL = "https://github.com/arusss-15/MistWallet"
+private const val VERSION_CHECK_URL = "https://raw.githubusercontent.com/arusss-15/MistWallet/main/version.json"
 
 private const val PREFS_NAME = "nwallet_persistent_store_v1"
 
