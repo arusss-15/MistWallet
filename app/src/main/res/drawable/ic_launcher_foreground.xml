@@ -4,7 +4,6 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist layered wallet cards logo -->
     <path
         android:fillColor="#9B82F3"
         android:pathData="M28,44 C28,39.58 31.58,36 36,36 L72,36 C76.42,36 80,39.58 80,44 L80,50 L28,50 Z" />

@@ -1,5 +1,6 @@
 package com.nwallet.app.ui
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
@@ -46,6 +47,28 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+
+// === UPDATE CONFIG ===
+// Replace YOUR_USERNAME and YOUR_REPO with your actual GitHub username and repository name
+private const val CURRENT_VERSION_CODE = 5
+private const val CURRENT_VERSION_NAME = "1.4"
+private const val REPO_URL = "https://github.com/YOUR_USERNAME/YOUR_REPO"
+private const val VERSION_CHECK_URL = "https://raw.githubusercontent.com/YOUR_USERNAME/YOUR_REPO/main/version.json"
+
+private const val PREFS_NAME = "nwallet_persistent_store_v1"
+
+data class UpdateInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val releaseNotes: String,
+    val downloadUrl: String
+)
 
 data class WalletTheme(
     val name: String,
@@ -143,7 +166,7 @@ data class WalletCard(
     val last4: String,
     val balance: Double,
     val gradientIndex: Int,
-    val icon: ImageVector
+    val iconName: String = "wallet"
 )
 
 data class TxItem(
@@ -161,7 +184,7 @@ data class BudgetItem(
     val name: String,
     val spent: Double,
     val limit: Double,
-    val icon: ImageVector
+    val iconName: String = "category"
 )
 
 data class SavingGoal(
@@ -169,8 +192,18 @@ data class SavingGoal(
     val name: String,
     val current: Double,
     val target: Double,
-    val icon: ImageVector
+    val iconName: String = "savings"
 )
+
+fun iconForName(name: String): ImageVector = when (name) {
+    "savings" -> Icons.Rounded.Savings
+    "invested" -> Icons.Rounded.TrendingUp
+    "liability" -> Icons.Rounded.CreditCard
+    "food" -> Icons.Rounded.Restaurant
+    "transport" -> Icons.Rounded.DirectionsSubway
+    "shield" -> Icons.Rounded.Shield
+    else -> Icons.Rounded.AccountBalanceWallet
+}
 
 enum class NavTab(val order: Int) {
     WALLET(0),
@@ -197,11 +230,217 @@ fun formatINR(amount: Double, masked: Boolean, showSign: Boolean = false): Strin
     return "$prefix$formatted"
 }
 
+// === PERSISTENT LOCAL STORAGE (SharedPreferences + JSON) ===
+object WalletStorage {
+    private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun saveAll(
+        context: Context,
+        themeIndex: Int,
+        maskBalances: Boolean,
+        cards: List<WalletCard>,
+        transactions: List<TxItem>,
+        budgets: List<BudgetItem>,
+        goals: List<SavingGoal>
+    ) {
+        val cardsArr = JSONArray().apply {
+            cards.forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id)
+                    put("title", c.title)
+                    put("subtitle", c.subtitle)
+                    put("last4", c.last4)
+                    put("balance", c.balance)
+                    put("gradientIndex", c.gradientIndex)
+                    put("iconName", c.iconName)
+                })
+            }
+        }
+        val txArr = JSONArray().apply {
+            transactions.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("title", t.title)
+                    put("category", t.category)
+                    put("date", t.date)
+                    put("amount", t.amount)
+                    put("isIncome", t.isIncome)
+                    put("cardId", t.cardId)
+                })
+            }
+        }
+        val budgetArr = JSONArray().apply {
+            budgets.forEach { b ->
+                put(JSONObject().apply {
+                    put("id", b.id)
+                    put("name", b.name)
+                    put("spent", b.spent)
+                    put("limit", b.limit)
+                    put("iconName", b.iconName)
+                })
+            }
+        }
+        val goalArr = JSONArray().apply {
+            goals.forEach { g ->
+                put(JSONObject().apply {
+                    put("id", g.id)
+                    put("name", g.name)
+                    put("current", g.current)
+                    put("target", g.target)
+                    put("iconName", g.iconName)
+                })
+            }
+        }
+        prefs(context).edit()
+            .putInt("themeIndex", themeIndex)
+            .putBoolean("maskBalances", maskBalances)
+            .putString("cards", cardsArr.toString())
+            .putString("transactions", txArr.toString())
+            .putString("budgets", budgetArr.toString())
+            .putString("goals", goalArr.toString())
+            .apply()
+    }
+
+    fun loadThemeIndex(context: Context): Int = prefs(context).getInt("themeIndex", 0).coerceIn(0, walletThemes.lastIndex)
+    fun loadMaskBalances(context: Context): Boolean = prefs(context).getBoolean("maskBalances", false)
+
+    fun loadCards(context: Context): List<WalletCard> {
+        val raw = prefs(context).getString("cards", null) ?: return listOf(
+            WalletCard("1", "Primary Wallet", "LIQUID", "0001", 0.0, 0, "wallet")
+        )
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<WalletCard>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    WalletCard(
+                        id = o.getString("id"),
+                        title = o.getString("title"),
+                        subtitle = o.getString("subtitle"),
+                        last4 = o.getString("last4"),
+                        balance = o.getDouble("balance"),
+                        gradientIndex = o.optInt("gradientIndex", i),
+                        iconName = o.optString("iconName", "wallet")
+                    )
+                )
+            }
+            if (list.isEmpty()) listOf(WalletCard("1", "Primary Wallet", "LIQUID", "0001", 0.0, 0, "wallet")) else list
+        } catch (_: Exception) {
+            listOf(WalletCard("1", "Primary Wallet", "LIQUID", "0001", 0.0, 0, "wallet"))
+        }
+    }
+
+    fun loadTransactions(context: Context): List<TxItem> {
+        val raw = prefs(context).getString("transactions", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<TxItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    TxItem(
+                        id = o.getString("id"),
+                        title = o.getString("title"),
+                        category = o.getString("category"),
+                        date = o.getString("date"),
+                        amount = o.getDouble("amount"),
+                        isIncome = o.getBoolean("isIncome"),
+                        cardId = o.getString("cardId")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun loadBudgets(context: Context): List<BudgetItem> {
+        val raw = prefs(context).getString("budgets", null) ?: return listOf(
+            BudgetItem("b1", "Food & Dining", 0.0, 5000.0, "food"),
+            BudgetItem("b2", "Transport", 0.0, 2000.0, "transport")
+        )
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<BudgetItem>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    BudgetItem(
+                        id = o.getString("id"),
+                        name = o.getString("name"),
+                        spent = o.getDouble("spent"),
+                        limit = o.getDouble("limit"),
+                        iconName = o.optString("iconName", "category")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) { emptyList() }
+    }
+
+    fun loadGoals(context: Context): List<SavingGoal> {
+        val raw = prefs(context).getString("goals", null) ?: return listOf(
+            SavingGoal("g1", "Emergency Fund", 0.0, 50000.0, "shield")
+        )
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<SavingGoal>()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    SavingGoal(
+                        id = o.getString("id"),
+                        name = o.getString("name"),
+                        current = o.getDouble("current"),
+                        target = o.getDouble("target"),
+                        iconName = o.optString("iconName", "savings")
+                    )
+                )
+            }
+            list
+        } catch (_: Exception) { emptyList() }
+    }
+}
+
+// === GITHUB AUTO-UPDATE CHECKER ===
+suspend fun checkForAppUpdate(): UpdateInfo? = withContext(Dispatchers.IO) {
+    if (VERSION_CHECK_URL.contains("YOUR_USERNAME")) return@withContext null
+    try {
+        val conn = (URL(VERSION_CHECK_URL).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 5000
+            readTimeout = 5000
+            requestMethod = "GET"
+        }
+        if (conn.responseCode == 200) {
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            val json = JSONObject(body)
+            val remoteCode = json.optInt("versionCode", CURRENT_VERSION_CODE)
+            if (remoteCode > CURRENT_VERSION_CODE) {
+                return@withContext UpdateInfo(
+                    versionCode = remoteCode,
+                    versionName = json.optString("versionName", "New"),
+                    releaseNotes = json.optString("releaseNotes", "A newer version is ready to download."),
+                    downloadUrl = json.optString("downloadUrl", REPO_URL)
+                )
+            }
+        }
+        null
+    } catch (_: Exception) {
+        null
+    }
+}
+
 @Composable
 fun NWalletApp() {
-    var maskBalances by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    var maskBalances by remember { mutableStateOf(WalletStorage.loadMaskBalances(context)) }
     var activeTab by remember { mutableStateOf(NavTab.WALLET) }
-    var themeIndex by remember { mutableIntStateOf(0) } // Default: Soft Lavender (lighter purple)
+    var themeIndex by remember { mutableIntStateOf(WalletStorage.loadThemeIndex(context)) }
+
+    // Update checker state
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
 
     // Dialog states
     var showAddTxSheet by remember { mutableStateOf(false) }
@@ -214,36 +453,29 @@ fun NWalletApp() {
 
     val theme = walletThemes[themeIndex]
 
-    // Default: ONLY ONE card added with ₹0 balance
-    val cards = remember {
-        mutableStateListOf(
-            WalletCard("1", "Primary Wallet", "LIQUID", "0001", 0.0, 0, Icons.Rounded.AccountBalanceWallet)
-        )
+    val cards = remember { mutableStateListOf<WalletCard>().apply { addAll(WalletStorage.loadCards(context)) } }
+    val transactions = remember { mutableStateListOf<TxItem>().apply { addAll(WalletStorage.loadTransactions(context)) } }
+    val budgets = remember { mutableStateListOf<BudgetItem>().apply { addAll(WalletStorage.loadBudgets(context)) } }
+    val goals = remember { mutableStateListOf<SavingGoal>().apply { addAll(WalletStorage.loadGoals(context)) } }
+
+    // Helper to save immediately whenever anything changes
+    fun persist() {
+        WalletStorage.saveAll(context, themeIndex, maskBalances, cards, transactions, budgets, goals)
     }
 
-    val transactions = remember { mutableStateListOf<TxItem>() }
-
-    val budgets = remember {
-        mutableStateListOf(
-            BudgetItem("b1", "Food & Dining", 0.0, 5000.0, Icons.Rounded.Restaurant),
-            BudgetItem("b2", "Transport", 0.0, 2000.0, Icons.Rounded.DirectionsSubway)
-        )
-    }
-
-    val goals = remember {
-        mutableStateListOf(
-            SavingGoal("g1", "Emergency Fund", 0.0, 50000.0, Icons.Rounded.Shield)
-        )
+    // Check GitHub for updates once on app launch
+    LaunchedEffect(Unit) {
+        val update = checkForAppUpdate()
+        if (update != null) {
+            availableUpdate = update
+            showUpdateDialog = true
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(theme.bgTop, theme.bgBottom)
-                )
-            )
+            .background(Brush.verticalGradient(listOf(theme.bgTop, theme.bgBottom)))
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -252,7 +484,7 @@ fun NWalletApp() {
                 .fillMaxSize()
                 .padding(horizontal = 16.dp)
         ) {
-            // Top bar with custom inline logo + lowercase title
+            // Top bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -283,12 +515,27 @@ fun NWalletApp() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (availableUpdate != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(Color(0xFF7CE7B5).copy(alpha = 0.22f))
+                                .border(1.dp, Color(0xFF7CE7B5), CircleShape)
+                                .clickable { showUpdateDialog = true }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("Update", color = Color(0xFF7CE7B5), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.08f))
                             .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape)
-                            .clickable { maskBalances = !maskBalances }
+                            .clickable {
+                                maskBalances = !maskBalances
+                                persist()
+                            }
                             .padding(10.dp)
                     ) {
                         Icon(
@@ -377,6 +624,7 @@ fun NWalletApp() {
                                     cards[idx] = c.copy(balance = if (tx.isIncome) c.balance - tx.amount else c.balance + tx.amount)
                                 }
                                 transactions.remove(tx)
+                                persist()
                             }
                         }
                     )
@@ -384,8 +632,16 @@ fun NWalletApp() {
                         theme = theme,
                         currentThemeIndex = themeIndex,
                         maskBalances = maskBalances,
-                        onSelectTheme = { themeIndex = it },
-                        onToggleMask = { maskBalances = it }
+                        availableUpdate = availableUpdate,
+                        onSelectTheme = {
+                            themeIndex = it
+                            persist()
+                        },
+                        onToggleMask = {
+                            maskBalances = it
+                            persist()
+                        },
+                        onOpenUpdate = { showUpdateDialog = true }
                     )
                 }
             }
@@ -454,11 +710,8 @@ fun NWalletApp() {
             }
         }
 
-        // Smooth Slide-Up & Fade Modal Overlays
-        SmoothSheetContainer(
-            visible = showAddTxSheet,
-            onDismiss = { showAddTxSheet = false }
-        ) {
+        // Smooth Modal Sheets
+        SmoothSheetContainer(visible = showAddTxSheet, onDismiss = { showAddTxSheet = false }) {
             AddTransactionDialogContent(
                 theme = theme,
                 cards = cards,
@@ -478,18 +731,15 @@ fun NWalletApp() {
                             budgets[bIdx] = b.copy(spent = b.spent + amount)
                         }
                     }
+                    persist()
                     showAddTxSheet = false
                 }
             )
         }
 
-        SmoothSheetContainer(
-            visible = showAddCardSheet,
-            onDismiss = { showAddCardSheet = false }
-        ) {
+        SmoothSheetContainer(visible = showAddCardSheet, onDismiss = { showAddCardSheet = false }) {
             AddCardDialogContent(
                 theme = theme,
-                nextGradientIndex = cards.size % theme.cardGradients.size,
                 onDismiss = { showAddCardSheet = false },
                 onSave = { name, type, last4, balance ->
                     cards.add(
@@ -500,23 +750,21 @@ fun NWalletApp() {
                             last4 = last4.ifBlank { "000${cards.size + 1}".takeLast(4) },
                             balance = balance,
                             gradientIndex = cards.size % theme.cardGradients.size,
-                            icon = when (type) {
-                                "SAVINGS" -> Icons.Rounded.Savings
-                                "INVESTED" -> Icons.Rounded.TrendingUp
-                                "LIABILITY" -> Icons.Rounded.CreditCard
-                                else -> Icons.Rounded.AccountBalanceWallet
+                            iconName = when (type) {
+                                "SAVINGS" -> "savings"
+                                "INVESTED" -> "invested"
+                                "LIABILITY" -> "liability"
+                                else -> "wallet"
                             }
                         )
                     )
+                    persist()
                     showAddCardSheet = false
                 }
             )
         }
 
-        SmoothSheetContainer(
-            visible = showEditNetWorthSheet,
-            onDismiss = { showEditNetWorthSheet = false }
-        ) {
+        SmoothSheetContainer(visible = showEditNetWorthSheet, onDismiss = { showEditNetWorthSheet = false }) {
             EditNetWorthDialogContent(
                 theme = theme,
                 primaryCard = cards.firstOrNull(),
@@ -524,6 +772,7 @@ fun NWalletApp() {
                 onSave = { newBalance ->
                     if (cards.isNotEmpty()) {
                         cards[0] = cards[0].copy(balance = newBalance)
+                        persist()
                     }
                     showEditNetWorthSheet = false
                 }
@@ -532,26 +781,21 @@ fun NWalletApp() {
 
         SmoothSheetContainer(
             visible = editingBudget != null || showAddBudgetSheet,
-            onDismiss = {
-                editingBudget = null
-                showAddBudgetSheet = false
-            }
+            onDismiss = { editingBudget = null; showAddBudgetSheet = false }
         ) {
             EditBudgetDialogContent(
                 theme = theme,
                 existing = editingBudget,
-                onDismiss = {
-                    editingBudget = null
-                    showAddBudgetSheet = false
-                },
+                onDismiss = { editingBudget = null; showAddBudgetSheet = false },
                 onSave = { name, spent, limit ->
                     val current = editingBudget
                     if (current != null) {
                         val idx = budgets.indexOfFirst { it.id == current.id }
                         if (idx >= 0) budgets[idx] = current.copy(name = name, spent = spent, limit = limit)
                     } else {
-                        budgets.add(BudgetItem("b${System.currentTimeMillis()}", name, spent, limit, Icons.Rounded.Category))
+                        budgets.add(BudgetItem("b${System.currentTimeMillis()}", name, spent, limit, "category"))
                     }
+                    persist()
                     editingBudget = null
                     showAddBudgetSheet = false
                 }
@@ -560,30 +804,59 @@ fun NWalletApp() {
 
         SmoothSheetContainer(
             visible = editingGoal != null || showAddGoalSheet,
-            onDismiss = {
-                editingGoal = null
-                showAddGoalSheet = false
-            }
+            onDismiss = { editingGoal = null; showAddGoalSheet = false }
         ) {
             EditGoalDialogContent(
                 theme = theme,
                 existing = editingGoal,
-                onDismiss = {
-                    editingGoal = null
-                    showAddGoalSheet = false
-                },
+                onDismiss = { editingGoal = null; showAddGoalSheet = false },
                 onSave = { name, currentAmt, targetAmt ->
                     val current = editingGoal
                     if (current != null) {
                         val idx = goals.indexOfFirst { it.id == current.id }
                         if (idx >= 0) goals[idx] = current.copy(name = name, current = currentAmt, target = targetAmt)
                     } else {
-                        goals.add(SavingGoal("g${System.currentTimeMillis()}", name, currentAmt, targetAmt, Icons.Rounded.Savings))
+                        goals.add(SavingGoal("g${System.currentTimeMillis()}", name, currentAmt, targetAmt, "savings"))
                     }
+                    persist()
                     editingGoal = null
                     showAddGoalSheet = false
                 }
             )
+        }
+
+        // Update Available Modal
+        SmoothSheetContainer(
+            visible = showUpdateDialog && availableUpdate != null,
+            onDismiss = { showUpdateDialog = false }
+        ) {
+            val info = availableUpdate
+            if (info != null) {
+                SheetCard(theme, "Update Available · v${info.versionName}", { showUpdateDialog = false }) {
+                    Text(info.releaseNotes, color = Color.White, fontSize = 14.sp, lineHeight = 20.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { showUpdateDialog = false },
+                            modifier = Modifier.weight(1f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text("Later", color = theme.accentMuted)
+                        }
+                        Button(
+                            onClick = {
+                                showUpdateDialog = false
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(info.downloadUrl))
+                                context.startActivity(intent)
+                            },
+                            modifier = Modifier.weight(1.3f).height(48.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
+                        ) {
+                            Text("Update Now", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -594,9 +867,7 @@ private fun AppLogoMark(theme: WalletTheme, size: Int = 32) {
         modifier = Modifier
             .size(size.dp)
             .clip(RoundedCornerShape((size * 0.3f).dp))
-            .background(
-                Brush.linearGradient(listOf(theme.accent, Color(0xFF8B6FE3)))
-            ),
+            .background(Brush.linearGradient(listOf(theme.accent, Color(0xFF8B6FE3)))),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -615,11 +886,7 @@ private fun SmoothSheetContainer(
     content: @Composable () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(tween(220)),
-            exit = fadeOut(tween(180))
-        ) {
+        AnimatedVisibility(visible = visible, enter = fadeIn(tween(220)), exit = fadeOut(tween(180))) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -633,10 +900,7 @@ private fun SmoothSheetContainer(
                 animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
                 initialOffsetY = { it }
             ) + fadeIn(tween(180)),
-            exit = slideOutVertically(
-                animationSpec = tween(220),
-                targetOffsetY = { it }
-            ) + fadeOut(tween(150)),
+            exit = slideOutVertically(animationSpec = tween(220), targetOffsetY = { it }) + fadeOut(tween(150)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             content()
@@ -663,7 +927,6 @@ private fun WalletScreen(
     val invested = cards.filter { it.subtitle == "INVESTED" }.sumOf { it.balance }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Net Worth Card with Edit Button
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -677,13 +940,7 @@ private fun WalletScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "TOTAL BALANCE",
-                    color = theme.accentMuted,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    letterSpacing = 1.sp
-                )
+                Text("TOTAL BALANCE", color = theme.accentMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -698,17 +955,9 @@ private fun WalletScreen(
                 }
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = formatINR(totalNetWorth, maskBalances),
-                color = Color.White,
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text(formatINR(totalNetWorth, maskBalances), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(14.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SummaryChip("LIQUID", if (maskBalances) "₹ ****" else formatINR(liquid, false), theme, Modifier.weight(1f))
                 SummaryChip("SAVINGS", if (maskBalances) "₹ ****" else formatINR(savings, false), theme, Modifier.weight(1f))
                 SummaryChip("INVESTED", if (maskBalances) "₹ ****" else formatINR(invested, false), theme, Modifier.weight(1f))
@@ -717,7 +966,6 @@ private fun WalletScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Section Header + Add Card Button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -750,7 +998,6 @@ private fun WalletScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Animated Apple Wallet Card Stack
         val targetStackHeight = when {
             cards.size <= 1 -> 192.dp
             selectedCardId != null -> (200 + (cards.size - 1) * 38).dp.coerceAtMost(320.dp)
@@ -791,31 +1038,21 @@ private fun WalletScreen(
                         (collapsed + (expanded - collapsed) * stackExpanded).dp
                     }
                 }
-
                 val targetScale = when {
                     selectedCardId != null && isSelected -> 1f
                     selectedCardId != null -> 0.96f
                     else -> 1f
                 }
-
                 val animatedY by animateDpAsState(
                     targetValue = targetY,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioLowBouncy,
-                        stiffness = Spring.StiffnessMediumLow
-                    ),
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
                     label = "cardY_${card.id}"
                 )
-
                 val animatedScale by animateFloatAsState(
                     targetValue = targetScale,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
                     label = "cardScale_${card.id}"
                 )
-
                 WalletCardView(
                     card = card,
                     gradientColors = theme.cardGradients[card.gradientIndex % theme.cardGradients.size],
@@ -825,17 +1062,9 @@ private fun WalletScreen(
                         .height(180.dp)
                         .offset(y = animatedY)
                         .zIndex(if (isSelected) 20f else originalIdx.toFloat())
-                        .graphicsLayer {
-                            scaleX = animatedScale
-                            scaleY = animatedScale
-                        }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (cards.size > 1) {
-                                selectedCardId = if (selectedCardId == card.id) null else card.id
-                            }
+                        .graphicsLayer { scaleX = animatedScale; scaleY = animatedScale }
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                            if (cards.size > 1) selectedCardId = if (selectedCardId == card.id) null else card.id
                         }
                 )
             }
@@ -843,7 +1072,6 @@ private fun WalletScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Static Recent Activity Box
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -859,39 +1087,17 @@ private fun WalletScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("• Recent Activity", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "History →",
-                    color = theme.accent,
-                    fontSize = 12.sp,
-                    modifier = Modifier.clickable { onOpenHistory() }
-                )
+                Text("History →", color = theme.accent, fontSize = 12.sp, modifier = Modifier.clickable { onOpenHistory() })
             }
             Spacer(modifier = Modifier.height(10.dp))
             if (transactions.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(bottom = 64.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "No entries yet · Tap + to add",
-                        color = theme.accentMuted,
-                        fontSize = 13.sp
-                    )
+                Box(modifier = Modifier.fillMaxWidth().weight(1f).padding(bottom = 64.dp), contentAlignment = Alignment.Center) {
+                    Text("No entries yet · Tap + to add", color = theme.accentMuted, fontSize = 13.sp)
                 }
             } else {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(bottom = 86.dp)
-                ) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 86.dp)) {
                     items(transactions.take(5), key = { it.id }) { tx ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Column {
                                 Text(tx.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                                 Text("${tx.category} · ${tx.date}", color = theme.accentMuted, fontSize = 11.sp)
@@ -899,8 +1105,7 @@ private fun WalletScreen(
                             Text(
                                 text = if (maskBalances) "****" else formatINR(if (tx.isIncome) tx.amount else -tx.amount, false, tx.isIncome),
                                 color = if (tx.isIncome) Color(0xFF7CE7B5) else Color.White,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
@@ -919,97 +1124,38 @@ private fun BudgetsScreen(
     onAddBudgetClick: () -> Unit
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Monthly Limits", color = theme.accentMuted, fontSize = 13.sp)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(theme.accent.copy(alpha = 0.2f))
-                    .clickable { onAddBudgetClick() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.clip(CircleShape).background(theme.accent.copy(alpha = 0.2f)).clickable { onAddBudgetClick() }.padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(Icons.Rounded.Add, "Add Budget", tint = Color.White, modifier = Modifier.size(14.dp))
                 Text("Add Budget", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 96.dp)
-        ) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
             items(budgets, key = { it.id }) { b ->
                 val ratio = if (b.limit > 0) (b.spent / b.limit).toFloat().coerceIn(0f, 1f) else 0f
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(theme.surface)
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                        .padding(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)).padding(16.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(theme.accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(b.icon, b.name, tint = theme.accent, modifier = Modifier.size(18.dp))
+                            Box(modifier = Modifier.size(36.dp).clip(CircleShape).background(theme.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                                Icon(iconForName(b.iconName), b.name, tint = theme.accent, modifier = Modifier.size(18.dp))
                             }
                             Column {
                                 Text(b.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 Text("${(ratio * 100).toInt()}% used", color = theme.accentMuted, fontSize = 11.sp)
                             }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = if (maskBalances) "₹ ****" else "${formatINR(b.spent, false)} / ${formatINR(b.limit, false)}",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                            Icon(
-                                Icons.Rounded.Edit,
-                                contentDescription = "Edit Budget",
-                                tint = theme.accent,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { onEditBudget(b) }
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(if (maskBalances) "₹ ****" else "${formatINR(b.spent, false)} / ${formatINR(b.limit, false)}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Icon(Icons.Rounded.Edit, "Edit Budget", tint = theme.accent, modifier = Modifier.size(18.dp).clickable { onEditBudget(b) })
                         }
                     }
                     Spacer(modifier = Modifier.height(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(ratio)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(if (ratio > 0.85f) Color(0xFFFF8F9B) else theme.accent)
-                        )
+                    Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))) {
+                        Box(modifier = Modifier.fillMaxWidth(ratio).fillMaxHeight().clip(CircleShape).background(if (ratio > 0.85f) Color(0xFFFF8F9B) else theme.accent))
                     }
                 }
             }
@@ -1029,134 +1175,57 @@ private fun SavingsScreen(
 ) {
     val totalNetWorth = cards.sumOf { it.balance }
     Column(modifier = Modifier.fillMaxSize()) {
-        // Net Worth header with Edit button in Savings tab too
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(theme.surface)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(22.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)).padding(16.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
                 Text("NET WORTH", color = theme.accentMuted, fontSize = 10.sp, letterSpacing = 0.8.sp)
                 Text(formatINR(totalNetWorth, maskBalances), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold)
             }
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.08f))
-                    .clickable { onEditNetWorthClick() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f)).clickable { onEditNetWorthClick() }.padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(Icons.Rounded.Edit, "Edit Net Worth", tint = theme.accent, modifier = Modifier.size(14.dp))
                 Text("Edit Net Worth", color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Savings Goals", color = theme.accentMuted, fontSize = 13.sp)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(theme.accent.copy(alpha = 0.2f))
-                    .clickable { onAddGoalClick() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.clip(CircleShape).background(theme.accent.copy(alpha = 0.2f)).clickable { onAddGoalClick() }.padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Icon(Icons.Rounded.Add, "Add Goal", tint = Color.White, modifier = Modifier.size(14.dp))
                 Text("Add Goal", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(bottom = 96.dp)
-        ) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
             items(goals, key = { it.id }) { g ->
                 val ratio = if (g.target > 0) (g.current / g.target).toFloat().coerceIn(0f, 1f) else 0f
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(theme.surface)
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                        .padding(16.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)).padding(16.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(theme.accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(g.icon, g.name, tint = theme.accent, modifier = Modifier.size(18.dp))
+                            Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(theme.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                                Icon(iconForName(g.iconName), g.name, tint = theme.accent, modifier = Modifier.size(18.dp))
                             }
                             Column {
                                 Text(g.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                                 Text("${(ratio * 100).toInt()}% reached", color = theme.accentMuted, fontSize = 11.sp)
                             }
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = formatINR(g.current, maskBalances),
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Icon(
-                                Icons.Rounded.Edit,
-                                contentDescription = "Edit Goal",
-                                tint = theme.accent,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clickable { onEditGoal(g) }
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(formatINR(g.current, maskBalances), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Icon(Icons.Rounded.Edit, "Edit Goal", tint = theme.accent, modifier = Modifier.size(18.dp).clickable { onEditGoal(g) })
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.08f))
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(ratio)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(Color(0xFF7CE7B5))
-                        )
+                    Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))) {
+                        Box(modifier = Modifier.fillMaxWidth(ratio).fillMaxHeight().clip(CircleShape).background(Color(0xFF7CE7B5)))
                     }
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Target: ${formatINR(g.target, maskBalances)}",
-                        color = theme.accentMuted,
-                        fontSize = 11.sp
-                    )
+                    Text("Target: ${formatINR(g.target, maskBalances)}", color = theme.accentMuted, fontSize = 11.sp)
                 }
             }
         }
@@ -1164,31 +1233,17 @@ private fun SavingsScreen(
 }
 
 @Composable
-private fun HistoryScreen(
-    theme: WalletTheme,
-    transactions: List<TxItem>,
-    maskBalances: Boolean,
-    onDeleteTx: (String) -> Unit
-) {
+private fun HistoryScreen(theme: WalletTheme, transactions: List<TxItem>, maskBalances: Boolean, onDeleteTx: (String) -> Unit) {
     if (transactions.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(bottom = 80.dp), contentAlignment = Alignment.Center) {
             Text("No transactions logged yet", color = theme.accentMuted, fontSize = 14.sp)
         }
     } else {
-        LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 96.dp)
-        ) {
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
             items(transactions, key = { it.id }) { tx ->
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(theme.surface)
-                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp)).padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(tx.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -1198,17 +1253,9 @@ private fun HistoryScreen(
                         Text(
                             text = if (maskBalances) "****" else formatINR(if (tx.isIncome) tx.amount else -tx.amount, false, tx.isIncome),
                             color = if (tx.isIncome) Color(0xFF7CE7B5) else Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold
                         )
-                        Icon(
-                            Icons.Rounded.DeleteOutline,
-                            contentDescription = "Delete",
-                            tint = theme.accentMuted,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .clickable { onDeleteTx(tx.id) }
-                        )
+                        Icon(Icons.Rounded.DeleteOutline, "Delete", tint = theme.accentMuted, modifier = Modifier.size(18.dp).clickable { onDeleteTx(tx.id) })
                     }
                 }
             }
@@ -1221,45 +1268,27 @@ private fun SettingsScreen(
     theme: WalletTheme,
     currentThemeIndex: Int,
     maskBalances: Boolean,
+    availableUpdate: UpdateInfo?,
     onSelectTheme: (Int) -> Unit,
-    onToggleMask: (Boolean) -> Unit
+    onToggleMask: (Boolean) -> Unit,
+    onOpenUpdate: () -> Unit
 ) {
     val context = LocalContext.current
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(bottom = 96.dp)
-    ) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
         item {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(theme.surface)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                    .padding(16.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("Theme Palette", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 walletThemes.forEachIndexed { idx, t ->
                     val selected = idx == currentThemeIndex
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (selected) t.accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.04f))
-                            .border(1.dp, if (selected) t.accent else Color.Transparent, RoundedCornerShape(14.dp))
-                            .clickable { onSelectTheme(idx) }
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (selected) t.accent.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.04f)).border(1.dp, if (selected) t.accent else Color.Transparent, RoundedCornerShape(14.dp)).clickable { onSelectTheme(idx) }.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(Brush.linearGradient(t.cardGradients[0]))
-                            )
+                            Box(modifier = Modifier.size(20.dp).clip(CircleShape).background(Brush.linearGradient(t.cardGradients[0])))
                             Text(t.name, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                         }
                         if (selected) Icon(Icons.Rounded.Check, "Selected", tint = t.accent, modifier = Modifier.size(18.dp))
@@ -1270,72 +1299,54 @@ private fun SettingsScreen(
 
         item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(theme.surface)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)).padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
                     Text("Mask Balances", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Text("Show ₹ ****** across cards & lists", color = theme.accentMuted, fontSize = 12.sp)
                 }
                 Switch(
-                    checked = maskBalances,
-                    onCheckedChange = onToggleMask,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = theme.bgBottom,
-                        checkedTrackColor = theme.accent
-                    )
+                    checked = maskBalances, onCheckedChange = onToggleMask,
+                    colors = SwitchDefaults.colors(checkedThumbColor = theme.bgBottom, checkedTrackColor = theme.accent)
                 )
             }
         }
 
         item {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(theme.surface)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                    .padding(16.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface).border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(22.dp)).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     AppLogoMark(theme = theme, size = 34)
                     Column {
-                        Text("wallet · v1.2", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Created & curated by you", color = theme.accentMuted, fontSize = 12.sp)
+                        Text("wallet · v$CURRENT_VERSION_NAME", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Thank you for trusting this little app with your peace of mind.", color = theme.accentMuted, fontSize = 12.sp)
+                    }
+                }
+                if (availableUpdate != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF7CE7B5).copy(alpha = 0.16f)).clickable { onOpenUpdate() }.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("New update v${availableUpdate.versionName} available!", color = Color(0xFF7CE7B5), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(Icons.Rounded.Download, "Download Update", tint = Color(0xFF7CE7B5), modifier = Modifier.size(18.dp))
                     }
                 }
                 Text(
-                    text = "⚠️ Note: All data is stored locally in memory on your device for personal tracking—clearing app data or reinstalling will reset your balances.",
-                    color = Color(0xFFFFD699),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp
+                    text = "⚠️ Note: Your data is saved safely on your device across updates—only clearing app storage or uninstalling will reset it.",
+                    color = Color(0xFFFFD699), fontSize = 12.sp, lineHeight = 17.sp
                 )
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(theme.accent.copy(alpha = 0.16f))
-                        .clickable {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com"))
-                            context.startActivity(intent)
-                        }
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(theme.accent.copy(alpha = 0.16f)).clickable {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL)))
+                    }.padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Code, "GitHub Repo", tint = theme.accent, modifier = Modifier.size(18.dp))
-                        Text("Source Repository (GitHub)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Icon(Icons.Rounded.Star, "Star on GitHub", tint = theme.accent, modifier = Modifier.size(18.dp))
+                        Text("Star this repo on GitHub", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     }
                     Icon(Icons.Rounded.OpenInNew, "Open", tint = theme.accent, modifier = Modifier.size(16.dp))
                 }
@@ -1347,29 +1358,11 @@ private fun SettingsScreen(
 @Composable
 private fun SheetCard(theme: WalletTheme, title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(12.dp)
-            .clip(RoundedCornerShape(28.dp))
-            .background(theme.surfaceAlt)
-            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp))
-            .clickable(enabled = false) {}
-            .padding(20.dp),
+        modifier = Modifier.fillMaxWidth().imePadding().padding(12.dp).clip(RoundedCornerShape(28.dp)).background(theme.surfaceAlt).border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterHorizontally)
-                .width(38.dp)
-                .height(4.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.22f))
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Box(modifier = Modifier.align(Alignment.CenterHorizontally).width(38.dp).height(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.22f)))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Icon(Icons.Rounded.Close, "Close", tint = theme.accentMuted, modifier = Modifier.clickable { onDismiss() })
         }
@@ -1389,9 +1382,7 @@ private fun darkFieldColors(theme: WalletTheme) = OutlinedTextFieldDefaults.colo
 
 @Composable
 private fun AddTransactionDialogContent(
-    theme: WalletTheme,
-    cards: List<WalletCard>,
-    onDismiss: () -> Unit,
+    theme: WalletTheme, cards: List<WalletCard>, onDismiss: () -> Unit,
     onSave: (title: String, amount: Double, isIncome: Boolean, category: String, cardId: String) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
@@ -1405,284 +1396,124 @@ private fun AddTransactionDialogContent(
             listOf(false to "Expense", true to "Income").forEach { (inc, label) ->
                 val sel = isIncome == inc
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021))
-                        .border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(14.dp))
-                        .clickable { isIncome = inc }
-                        .padding(vertical = 10.dp),
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021)).border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).clickable { isIncome = inc }.padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center
-                ) {
-                    Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
+                ) { Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
             }
         }
-        OutlinedTextField(
-            value = title, onValueChange = { title = it },
-            placeholder = { Text("Title (e.g. Coffee)", color = theme.accentMuted) },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
-        OutlinedTextField(
-            value = amountText, onValueChange = { amountText = it },
-            placeholder = { Text("Amount (₹)", color = theme.accentMuted) },
-            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
-        OutlinedTextField(
-            value = category, onValueChange = { category = it },
-            placeholder = { Text("Category", color = theme.accentMuted) },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
+        OutlinedTextField(value = title, onValueChange = { title = it }, placeholder = { Text("Title (e.g. Coffee)", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+        OutlinedTextField(value = amountText, onValueChange = { amountText = it }, placeholder = { Text("Amount (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+        OutlinedTextField(value = category, onValueChange = { category = it }, placeholder = { Text("Category", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Button(
             onClick = {
                 val amt = amountText.toDoubleOrNull() ?: 0.0
-                if (title.isNotBlank() && amt > 0) {
-                    onSave(title.trim(), amt, isIncome, category.ifBlank { "General" }, selectedCardId)
-                }
+                if (title.isNotBlank() && amt > 0) onSave(title.trim(), amt, isIncome, category.ifBlank { "General" }, selectedCardId)
             },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
-        ) {
-            Text("Save Entry", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+        ) { Text("Save Entry", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
-private fun AddCardDialogContent(
-    theme: WalletTheme,
-    nextGradientIndex: Int,
-    onDismiss: () -> Unit,
-    onSave: (name: String, type: String, last4: String, balance: Double) -> Unit
-) {
+private fun AddCardDialogContent(theme: WalletTheme, onDismiss: () -> Unit, onSave: (name: String, type: String, last4: String, balance: Double) -> Unit) {
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf("LIQUID") }
     var last4 by remember { mutableStateOf("") }
     var balanceText by remember { mutableStateOf("0") }
 
     SheetCard(theme, "Add Wallet Card", onDismiss) {
-        OutlinedTextField(
-            value = name, onValueChange = { name = it },
-            placeholder = { Text("Card Name (e.g. HDFC Savings)", color = theme.accentMuted) },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
+        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Card Name (e.g. HDFC Savings)", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("LIQUID", "SAVINGS", "INVESTED", "LIABILITY").forEach { t ->
                 val sel = type == t
                 Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021))
-                        .border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
-                        .clickable { type = t }
-                        .padding(vertical = 8.dp),
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021)).border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp)).clickable { type = t }.padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
-                ) {
-                    Text(t, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
-                }
+                ) { Text(t, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.SemiBold) }
             }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = last4, onValueChange = { last4 = it.take(4) },
-                placeholder = { Text("Last 4", color = theme.accentMuted) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-            )
-            OutlinedTextField(
-                value = balanceText, onValueChange = { balanceText = it },
-                placeholder = { Text("Balance (₹)", color = theme.accentMuted) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1.5f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-            )
+            OutlinedTextField(value = last4, onValueChange = { last4 = it.take(4) }, placeholder = { Text("Last 4", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, placeholder = { Text("Balance (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1.5f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         }
         Button(
-            onClick = {
-                if (name.isNotBlank()) {
-                    onSave(name.trim(), type, last4.trim(), balanceText.toDoubleOrNull() ?: 0.0)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(16.dp),
+            onClick = { if (name.isNotBlank()) onSave(name.trim(), type, last4.trim(), balanceText.toDoubleOrNull() ?: 0.0) },
+            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
-        ) {
-            Text("Add Card", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+        ) { Text("Add Card", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
-private fun EditNetWorthDialogContent(
-    theme: WalletTheme,
-    primaryCard: WalletCard?,
-    onDismiss: () -> Unit,
-    onSave: (Double) -> Unit
-) {
+private fun EditNetWorthDialogContent(theme: WalletTheme, primaryCard: WalletCard?, onDismiss: () -> Unit, onSave: (Double) -> Unit) {
     var balanceText by remember(primaryCard) { mutableStateOf(primaryCard?.balance?.toLong()?.toString() ?: "0") }
     SheetCard(theme, "Edit Primary Balance", onDismiss) {
-        OutlinedTextField(
-            value = balanceText, onValueChange = { balanceText = it },
-            placeholder = { Text("Balance (₹)", color = theme.accentMuted) },
-            singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
+        OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, placeholder = { Text("Balance (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Button(
             onClick = { onSave(balanceText.toDoubleOrNull() ?: 0.0) },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
-        ) {
-            Text("Update Balance", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+        ) { Text("Update Balance", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
-private fun EditBudgetDialogContent(
-    theme: WalletTheme,
-    existing: BudgetItem?,
-    onDismiss: () -> Unit,
-    onSave: (String, Double, Double) -> Unit
-) {
+private fun EditBudgetDialogContent(theme: WalletTheme, existing: BudgetItem?, onDismiss: () -> Unit, onSave: (String, Double, Double) -> Unit) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
     var spent by remember(existing) { mutableStateOf(existing?.spent?.toLong()?.toString() ?: "0") }
     var limit by remember(existing) { mutableStateOf(existing?.limit?.toLong()?.toString() ?: "5000") }
 
     SheetCard(theme, if (existing != null) "Edit Budget" else "New Budget", onDismiss) {
-        OutlinedTextField(
-            value = name, onValueChange = { name = it },
-            placeholder = { Text("Category Name", color = theme.accentMuted) },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
+        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Category Name", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = spent, onValueChange = { spent = it },
-                placeholder = { Text("Spent (₹)", color = theme.accentMuted) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-            )
-            OutlinedTextField(
-                value = limit, onValueChange = { limit = it },
-                placeholder = { Text("Limit (₹)", color = theme.accentMuted) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-            )
+            OutlinedTextField(value = spent, onValueChange = { spent = it }, placeholder = { Text("Spent (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = limit, onValueChange = { limit = it }, placeholder = { Text("Limit (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         }
         Button(
-            onClick = {
-                if (name.isNotBlank()) {
-                    onSave(name.trim(), spent.toDoubleOrNull() ?: 0.0, limit.toDoubleOrNull() ?: 5000.0)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(16.dp),
+            onClick = { if (name.isNotBlank()) onSave(name.trim(), spent.toDoubleOrNull() ?: 0.0, limit.toDoubleOrNull() ?: 5000.0) },
+            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
-        ) {
-            Text("Save Budget", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+        ) { Text("Save Budget", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
-private fun EditGoalDialogContent(
-    theme: WalletTheme,
-    existing: SavingGoal?,
-    onDismiss: () -> Unit,
-    onSave: (String, Double, Double) -> Unit
-) {
+private fun EditGoalDialogContent(theme: WalletTheme, existing: SavingGoal?, onDismiss: () -> Unit, onSave: (String, Double, Double) -> Unit) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
     var current by remember(existing) { mutableStateOf(existing?.current?.toLong()?.toString() ?: "0") }
     var target by remember(existing) { mutableStateOf(existing?.target?.toLong()?.toString() ?: "50000") }
 
     SheetCard(theme, if (existing != null) "Edit Goal" else "New Savings Goal", onDismiss) {
-        OutlinedTextField(
-            value = name, onValueChange = { name = it },
-            placeholder = { Text("Goal Name", color = theme.accentMuted) },
-            singleLine = true, modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-        )
+        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Goal Name", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = current, onValueChange = { current = it },
-                placeholder = { Text("Saved (₹)", color = theme.accentMuted) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-            )
-            OutlinedTextField(
-                value = target, onValueChange = { target = it },
-                placeholder = { Text("Target (₹)", color = theme.accentMuted) },
-                singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme)
-            )
+            OutlinedTextField(value = current, onValueChange = { current = it }, placeholder = { Text("Saved (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = target, onValueChange = { target = it }, placeholder = { Text("Target (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         }
         Button(
-            onClick = {
-                if (name.isNotBlank()) {
-                    onSave(name.trim(), current.toDoubleOrNull() ?: 0.0, target.toDoubleOrNull() ?: 50000.0)
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            shape = RoundedCornerShape(16.dp),
+            onClick = { if (name.isNotBlank()) onSave(name.trim(), current.toDoubleOrNull() ?: 0.0, target.toDoubleOrNull() ?: 50000.0) },
+            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
-        ) {
-            Text("Save Goal", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-        }
+        ) { Text("Save Goal", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
 private fun SummaryChip(label: String, value: String, theme: WalletTheme, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color.White.copy(alpha = 0.06f))
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) {
+    Column(modifier = modifier.clip(RoundedCornerShape(14.dp)).background(Color.White.copy(alpha = 0.06f)).padding(horizontal = 10.dp, vertical = 8.dp)) {
         Text(label, color = theme.accentMuted, fontSize = 10.sp, letterSpacing = 0.5.sp)
         Text(value, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @Composable
-private fun WalletCardView(
-    card: WalletCard,
-    gradientColors: List<Color>,
-    masked: Boolean,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .shadow(14.dp, RoundedCornerShape(24.dp))
-            .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(gradientColors))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(24.dp))
-            .padding(18.dp)
-    ) {
+private fun WalletCardView(card: WalletCard, gradientColors: List<Color>, masked: Boolean, modifier: Modifier = Modifier) {
+    Box(modifier = modifier.shadow(14.dp, RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(Brush.linearGradient(gradientColors)).border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(24.dp)).padding(18.dp)) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(card.icon, card.title, tint = Color(0xFFF3EEFF), modifier = Modifier.size(18.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(modifier = Modifier.size(34.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.18f)), contentAlignment = Alignment.Center) {
+                        Icon(iconForName(card.iconName), card.title, tint = Color(0xFFF3EEFF), modifier = Modifier.size(18.dp))
                     }
                     Column {
                         Text(card.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -1690,24 +1521,13 @@ private fun WalletCardView(
                     }
                 }
                 Text(
-                    text = "•••• ${card.last4}",
-                    color = Color.White.copy(alpha = 0.9f),
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.22f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                    text = "•••• ${card.last4}", color = Color.White.copy(alpha = 0.9f), fontSize = 12.sp,
+                    modifier = Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.22f)).padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-
             Column {
                 Text("TRACKED BALANCE", color = Color(0xFFE0D6F8), fontSize = 10.sp, letterSpacing = 0.8.sp)
-                Text(
-                    text = formatINR(card.balance, masked),
-                    color = Color.White,
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(formatINR(card.balance, masked), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
