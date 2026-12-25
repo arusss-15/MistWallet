@@ -675,6 +675,13 @@ fun NWalletApp() {
                                 val c = cards[idx]
                                 cards[idx] = c.copy(balance = if (tx.isIncome) c.balance - tx.amount else c.balance + tx.amount)
                             }
+                            if (!tx.isIncome) {
+                                val bIdx = budgets.indexOfFirst { it.name.equals(tx.category, ignoreCase = true) }
+                                if (bIdx >= 0) {
+                                    val b = budgets[bIdx]
+                                    budgets[bIdx] = b.copy(spent = (b.spent - tx.amount).coerceAtLeast(0.0))
+                                }
+                            }
                             transactions.remove(tx)
                             persist()
                         }
