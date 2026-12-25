@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "NWallet"
+rootProject.name = "MistWallet"
 include(":app")

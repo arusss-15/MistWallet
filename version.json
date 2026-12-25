@@ -1,6 +1,7 @@
 {
-  "versionCode": 5,
-  "versionName": "1.4",
-  "releaseNotes": "Added persistent local storage so your data never resets, plus an automatic GitHub update checker.",
-  "downloadUrl": "https://github.com/arusss-15/MistWallet/releases/latest"
+  "versionCode": 7,
+  "versionName": "1.6",
+  "releaseNotes": "Added one-tap in-app DownloadManager + FileProvider updater, permanent release keystore signing support, and wired directly to arusss-15/MistWallet.",
+  "downloadUrl": "https://github.com/arusss-15/MistWallet/releases/latest",
+  "apkUrl": "https://github.com/arusss-15/MistWallet/releases/latest/download/app-release.apk"
 }
