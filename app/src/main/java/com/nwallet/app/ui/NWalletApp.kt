@@ -68,8 +68,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 // === UPDATE CONFIG ===
-private const val CURRENT_VERSION_CODE = 7
-private const val CURRENT_VERSION_NAME = "1.6"
+private const val CURRENT_VERSION_CODE = 8
+private const val CURRENT_VERSION_NAME = "1.7"
 private const val REPO_URL = "https://github.com/arusss-15/MistWallet"
 private const val VERSION_CHECK_URL = "https://raw.githubusercontent.com/arusss-15/MistWallet/main/version.json"
 
