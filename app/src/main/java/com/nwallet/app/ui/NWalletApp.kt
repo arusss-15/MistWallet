@@ -68,19 +68,30 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 // === UPDATE CONFIG ===
-private const val CURRENT_VERSION_CODE = 8
-private const val CURRENT_VERSION_NAME = "1.7"
+private const val CURRENT_VERSION_CODE = 9
+private const val CURRENT_VERSION_NAME = "1.8"
 private const val REPO_URL = "https://github.com/arusss-15/MistWallet"
 private const val VERSION_CHECK_URL = "https://raw.githubusercontent.com/arusss-15/MistWallet/main/version.json"
 
 private const val PREFS_NAME = "nwallet_persistent_store_v1"
 
-private val DEFAULT_CATEGORIES = listOf(
+private val DEFAULT_EXPENSE_CATEGORIES = listOf(
     "Transport",
     "Food/Dining",
     "Hangout",
     "Grocery",
-    "Shopping"
+    "Shopping",
+    "Others"
+)
+
+private val DEFAULT_INCOME_CATEGORIES = listOf(
+    "Salary",
+    "Freelance",
+    "Gift",
+    "Allowance",
+    "Refund",
+    "Investment",
+    "Others"
 )
 
 data class UpdateInfo(
@@ -269,7 +280,8 @@ object WalletStorage {
         transactions: List<TxItem>,
         budgets: List<BudgetItem>,
         goals: List<SavingGoal>,
-        categories: List<String>
+        expenseCategories: List<String>,
+        incomeCategories: List<String>
     ) {
         val cardsArr = JSONArray().apply {
             cards.forEach { c ->
@@ -319,7 +331,8 @@ object WalletStorage {
                 })
             }
         }
-        val catArr = JSONArray().apply { categories.forEach { put(it) } }
+        val expCatArr = JSONArray().apply { expenseCategories.forEach { put(it) } }
+        val incCatArr = JSONArray().apply { incomeCategories.forEach { put(it) } }
         prefs(context).edit()
             .putInt("themeIndex", themeIndex)
             .putBoolean("maskBalances", maskBalances)
@@ -327,21 +340,34 @@ object WalletStorage {
             .putString("transactions", txArr.toString())
             .putString("budgets", budgetArr.toString())
             .putString("goals", goalArr.toString())
-            .putString("categories", catArr.toString())
+            .putString("categories", expCatArr.toString())
+            .putString("incomeCategories", incCatArr.toString())
             .apply()
     }
 
     fun loadThemeIndex(context: Context): Int = prefs(context).getInt("themeIndex", 0).coerceIn(0, walletThemes.lastIndex)
     fun loadMaskBalances(context: Context): Boolean = prefs(context).getBoolean("maskBalances", false)
 
-    fun loadCategories(context: Context): List<String> {
-        val raw = prefs(context).getString("categories", null) ?: return DEFAULT_CATEGORIES
+    fun loadExpenseCategories(context: Context): List<String> {
+        val raw = prefs(context).getString("categories", null) ?: return DEFAULT_EXPENSE_CATEGORIES
         return try {
             val arr = JSONArray(raw)
             val list = mutableListOf<String>()
             for (i in 0 until arr.length()) list.add(arr.getString(i))
-            if (list.isEmpty()) DEFAULT_CATEGORIES else list
-        } catch (_: Exception) { DEFAULT_CATEGORIES }
+            if (list.none { it.equals("Others", ignoreCase = true) }) list.add("Others")
+            if (list.isEmpty()) DEFAULT_EXPENSE_CATEGORIES else list
+        } catch (_: Exception) { DEFAULT_EXPENSE_CATEGORIES }
+    }
+
+    fun loadIncomeCategories(context: Context): List<String> {
+        val raw = prefs(context).getString("incomeCategories", null) ?: return DEFAULT_INCOME_CATEGORIES
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<String>()
+            for (i in 0 until arr.length()) list.add(arr.getString(i))
+            if (list.none { it.equals("Others", ignoreCase = true) }) list.add("Others")
+            if (list.isEmpty()) DEFAULT_INCOME_CATEGORIES else list
+        } catch (_: Exception) { DEFAULT_INCOME_CATEGORIES }
     }
 
     fun loadCards(context: Context): List<WalletCard> {
@@ -479,7 +505,6 @@ fun startOneTapApkUpdate(
     onFinished: () -> Unit
 ) {
     try {
-        // On Android 8+, make sure "Install unknown apps" is allowed for this app
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
             onStatus("Allow 'Install unknown apps' once, then tap Update again.")
             val permIntent = Intent(
@@ -562,7 +587,7 @@ fun NWalletApp() {
 
     var showAddTxSheet by remember { mutableStateOf(false) }
     var showAddCardSheet by remember { mutableStateOf(false) }
-    var showEditNetWorthSheet by remember { mutableStateOf(false) }
+    var editingCard by remember { mutableStateOf<WalletCard?>(null) }
     var editingBudget by remember { mutableStateOf<BudgetItem?>(null) }
     var showAddBudgetSheet by remember { mutableStateOf(false) }
     var editingGoal by remember { mutableStateOf<SavingGoal?>(null) }
@@ -574,10 +599,11 @@ fun NWalletApp() {
     val transactions = remember { mutableStateListOf<TxItem>().apply { addAll(WalletStorage.loadTransactions(context)) } }
     val budgets = remember { mutableStateListOf<BudgetItem>().apply { addAll(WalletStorage.loadBudgets(context)) } }
     val goals = remember { mutableStateListOf<SavingGoal>().apply { addAll(WalletStorage.loadGoals(context)) } }
-    val categories = remember { mutableStateListOf<String>().apply { addAll(WalletStorage.loadCategories(context)) } }
+    val expenseCategories = remember { mutableStateListOf<String>().apply { addAll(WalletStorage.loadExpenseCategories(context)) } }
+    val incomeCategories = remember { mutableStateListOf<String>().apply { addAll(WalletStorage.loadIncomeCategories(context)) } }
 
     fun persist() {
-        WalletStorage.saveAll(context, themeIndex, maskBalances, cards, transactions, budgets, goals, categories)
+        WalletStorage.saveAll(context, themeIndex, maskBalances, cards, transactions, budgets, goals, expenseCategories, incomeCategories)
     }
 
     LaunchedEffect(Unit) {
@@ -664,9 +690,17 @@ fun NWalletApp() {
                 label = "tabTransition"
             ) { tab ->
                 when (tab) {
-                    NavTab.WALLET -> WalletScreen(theme, cards, transactions, maskBalances, { activeTab = NavTab.HISTORY }, { showAddCardSheet = true }, { showEditNetWorthSheet = true })
+                    NavTab.WALLET -> WalletScreen(theme, cards, transactions, maskBalances, { activeTab = NavTab.HISTORY }, { showAddCardSheet = true })
                     NavTab.BUDGETS -> BudgetsScreen(theme, budgets, maskBalances, { editingBudget = it }, { showAddBudgetSheet = true })
-                    NavTab.SAVINGS -> SavingsScreen(theme, goals, cards, maskBalances, { editingGoal = it }, { showAddGoalSheet = true }, { showEditNetWorthSheet = true })
+                    NavTab.SAVINGS -> SavingsScreen(
+                        theme = theme,
+                        goals = goals,
+                        cards = cards,
+                        maskBalances = maskBalances,
+                        onEditGoal = { editingGoal = it },
+                        onAddGoalClick = { showAddGoalSheet = true },
+                        onEditCard = { editingCard = it }
+                    )
                     NavTab.HISTORY -> HistoryScreen(theme, transactions, cards, maskBalances) { id ->
                         val tx = transactions.firstOrNull { it.id == id }
                         if (tx != null) {
@@ -726,24 +760,41 @@ fun NWalletApp() {
 
         // Smooth Modal Sheets
         SmoothSheetContainer(visible = showAddTxSheet, onDismiss = { showAddTxSheet = false }) {
-            AddTransactionDialogContent(theme, cards, categories, { showAddTxSheet = false }) { title, amount, isIncome, category, cardId ->
-                if (categories.none { it.equals(category, ignoreCase = true) }) categories.add(category)
-                transactions.add(0, TxItem("t${System.currentTimeMillis()}", title, category, "Just now", amount, isIncome, cardId))
-                val idx = cards.indexOfFirst { it.id == cardId }
-                if (idx >= 0) {
-                    val c = cards[idx]
-                    cards[idx] = c.copy(balance = if (isIncome) c.balance + amount else c.balance - amount)
-                }
-                if (!isIncome) {
-                    val bIdx = budgets.indexOfFirst { it.name.equals(category, ignoreCase = true) }
-                    if (bIdx >= 0) {
-                        val b = budgets[bIdx]
-                        budgets[bIdx] = b.copy(spent = b.spent + amount)
+            AddTransactionDialogContent(
+                theme = theme,
+                cards = cards,
+                expenseCategories = expenseCategories,
+                incomeCategories = incomeCategories,
+                onDismiss = { showAddTxSheet = false },
+                onSave = { title, amount, isIncome, category, cardId ->
+                    if (isIncome) {
+                        if (incomeCategories.none { it.equals(category, ignoreCase = true) }) {
+                            val othersIdx = incomeCategories.indexOfFirst { it.equals("Others", ignoreCase = true) }
+                            if (othersIdx >= 0) incomeCategories.add(othersIdx, category) else incomeCategories.add(category)
+                        }
+                    } else {
+                        if (expenseCategories.none { it.equals(category, ignoreCase = true) }) {
+                            val othersIdx = expenseCategories.indexOfFirst { it.equals("Others", ignoreCase = true) }
+                            if (othersIdx >= 0) expenseCategories.add(othersIdx, category) else expenseCategories.add(category)
+                        }
                     }
+                    transactions.add(0, TxItem("t${System.currentTimeMillis()}", title, category, "Just now", amount, isIncome, cardId))
+                    val idx = cards.indexOfFirst { it.id == cardId }
+                    if (idx >= 0) {
+                        val c = cards[idx]
+                        cards[idx] = c.copy(balance = if (isIncome) c.balance + amount else c.balance - amount)
+                    }
+                    if (!isIncome) {
+                        val bIdx = budgets.indexOfFirst { it.name.equals(category, ignoreCase = true) }
+                        if (bIdx >= 0) {
+                            val b = budgets[bIdx]
+                            budgets[bIdx] = b.copy(spent = b.spent + amount)
+                        }
+                    }
+                    persist()
+                    showAddTxSheet = false
                 }
-                persist()
-                showAddTxSheet = false
-            }
+            )
         }
 
         SmoothSheetContainer(visible = showAddCardSheet, onDismiss = { showAddCardSheet = false }) {
@@ -761,10 +812,25 @@ fun NWalletApp() {
             }
         }
 
-        SmoothSheetContainer(visible = showEditNetWorthSheet, onDismiss = { showEditNetWorthSheet = false }) {
-            EditNetWorthDialogContent(theme, cards.firstOrNull(), { showEditNetWorthSheet = false }) { newBalance ->
-                if (cards.isNotEmpty()) { cards[0] = cards[0].copy(balance = newBalance); persist() }
-                showEditNetWorthSheet = false
+        // Edit Card Balance Sheet (+/- adjustment)
+        SmoothSheetContainer(visible = editingCard != null, onDismiss = { editingCard = null }) {
+            val targetCard = editingCard
+            if (targetCard != null) {
+                AdjustCardBalanceDialogContent(
+                    theme = theme,
+                    card = targetCard,
+                    onDismiss = { editingCard = null },
+                    onSave = { delta, isAdd ->
+                        val idx = cards.indexOfFirst { it.id == targetCard.id }
+                        if (idx >= 0) {
+                            val c = cards[idx]
+                            val updatedBalance = if (isAdd) c.balance + delta else c.balance - delta
+                            cards[idx] = c.copy(balance = updatedBalance)
+                            persist()
+                        }
+                        editingCard = null
+                    }
+                )
             }
         }
 
@@ -867,7 +933,7 @@ private fun SmoothSheetContainer(visible: Boolean, onDismiss: () -> Unit, conten
 @Composable
 private fun WalletScreen(
     theme: WalletTheme, cards: List<WalletCard>, transactions: List<TxItem>, maskBalances: Boolean,
-    onOpenHistory: () -> Unit, onAddCardClick: () -> Unit, onEditNetWorthClick: () -> Unit
+    onOpenHistory: () -> Unit, onAddCardClick: () -> Unit
 ) {
     var selectedCardId by remember { mutableStateOf<String?>(null) }
     var stackExpanded by remember { mutableFloatStateOf(0f) }
@@ -879,16 +945,7 @@ private fun WalletScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(theme.surface.copy(alpha = 0.9f)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(18.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("TOTAL BALANCE", color = theme.accentMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f)).clickable { onEditNetWorthClick() }.padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Rounded.Edit, "Edit Net Worth", tint = theme.accent, modifier = Modifier.size(12.dp))
-                    Text("Edit", color = theme.accent, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                }
-            }
+            Text("TOTAL BALANCE", color = theme.accentMuted, fontSize = 11.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.sp)
             Spacer(modifier = Modifier.height(4.dp))
             Text(formatINR(totalNetWorth, maskBalances), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(14.dp))
@@ -1002,43 +1059,137 @@ private fun BudgetsScreen(theme: WalletTheme, budgets: List<BudgetItem>, maskBal
 }
 
 @Composable
-private fun SavingsScreen(theme: WalletTheme, goals: List<SavingGoal>, cards: List<WalletCard>, maskBalances: Boolean, onEditGoal: (SavingGoal) -> Unit, onAddGoalClick: () -> Unit, onEditNetWorthClick: () -> Unit) {
+private fun SavingsScreen(
+    theme: WalletTheme,
+    goals: List<SavingGoal>,
+    cards: List<WalletCard>,
+    maskBalances: Boolean,
+    onEditGoal: (SavingGoal) -> Unit,
+    onAddGoalClick: () -> Unit,
+    onEditCard: (WalletCard) -> Unit
+) {
     val totalNetWorth = cards.sumOf { it.balance }
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp).clip(RoundedCornerShape(22.dp)).background(theme.surface.copy(alpha = 0.9f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp)).padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column { Text("NET WORTH", color = theme.accentMuted, fontSize = 10.sp, letterSpacing = 0.8.sp); Text(formatINR(totalNetWorth, maskBalances), color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold) }
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.clip(CircleShape).background(Color.White.copy(alpha = 0.08f)).clickable { onEditNetWorthClick() }.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Icon(Icons.Rounded.Edit, "Edit Net Worth", tint = theme.accent, modifier = Modifier.size(14.dp))
-                Text("Edit Net Worth", color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(bottom = 96.dp)
+    ) {
+        // Net Worth Summary (auto-calculated, no manual Edit button)
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(theme.surface.copy(alpha = 0.9f))
+                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp))
+                    .padding(16.dp)
+            ) {
+                Text("NET WORTH (AUTO-CALCULATED)", color = theme.accentMuted, fontSize = 10.sp, letterSpacing = 0.8.sp)
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(formatINR(totalNetWorth, maskBalances), color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Row(modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Savings Goals", color = theme.accentMuted, fontSize = 13.sp)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.clip(CircleShape).background(theme.accent.copy(alpha = 0.2f)).clickable { onAddGoalClick() }.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                Icon(Icons.Rounded.Add, "Add Goal", tint = Color.White, modifier = Modifier.size(14.dp))
-                Text("Add Goal", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+        // Goals header
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Savings Goals", color = theme.accentMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.clip(CircleShape).background(theme.accent.copy(alpha = 0.2f)).clickable { onAddGoalClick() }.padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, "Add Goal", tint = Color.White, modifier = Modifier.size(14.dp))
+                    Text("Add Goal", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 96.dp)) {
-            items(goals, key = { it.id }) { g ->
-                val ratio = if (g.target > 0) (g.current / g.target).toFloat().coerceIn(0f, 1f) else 0f
-                Column(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface.copy(alpha = 0.9f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp)).padding(16.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(theme.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) { Icon(iconForName(g.iconName), g.name, tint = theme.accent, modifier = Modifier.size(18.dp)) }
-                            Column { Text(g.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold); Text("${(ratio * 100).toInt()}% reached", color = theme.accentMuted, fontSize = 11.sp) }
+
+        items(goals, key = { it.id }) { g ->
+            val ratio = if (g.target > 0) (g.current / g.target).toFloat().coerceIn(0f, 1f) else 0f
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(theme.surface.copy(alpha = 0.9f)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(22.dp)).padding(16.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(modifier = Modifier.size(38.dp).clip(CircleShape).background(theme.accent.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                            Icon(iconForName(g.iconName), g.name, tint = theme.accent, modifier = Modifier.size(18.dp))
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(formatINR(g.current, maskBalances), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                            Icon(Icons.Rounded.Edit, "Edit Goal", tint = theme.accent, modifier = Modifier.size(18.dp).clickable { onEditGoal(g) })
+                        Column {
+                            Text(g.name, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text("${(ratio * 100).toInt()}% reached", color = theme.accentMuted, fontSize = 11.sp)
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))) {
-                        Box(modifier = Modifier.fillMaxWidth(ratio).fillMaxHeight().clip(CircleShape).background(Color(0xFF7CE7B5)))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(formatINR(g.current, maskBalances), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Rounded.Edit, "Edit Goal", tint = theme.accent, modifier = Modifier.size(18.dp).clickable { onEditGoal(g) })
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text("Target: ${formatINR(g.target, maskBalances)}", color = theme.accentMuted, fontSize = 11.sp)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(modifier = Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.08f))) {
+                    Box(modifier = Modifier.fillMaxWidth(ratio).fillMaxHeight().clip(CircleShape).background(Color(0xFF7CE7B5)))
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text("Target: ${formatINR(g.target, maskBalances)}", color = theme.accentMuted, fontSize = 11.sp)
+            }
+        }
+
+        // Edit Cards section below goals
+        item {
+            Text(
+                "Edit Cards Balance",
+                color = theme.accentMuted,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+
+        items(cards, key = { "edit_card_${it.id}" }) { card ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(theme.surface.copy(alpha = 0.9f))
+                    .border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(20.dp))
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(theme.cardGradients[card.gradientIndex % theme.cardGradients.size])),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(iconForName(card.iconName), card.title, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                    Column {
+                        Text(card.title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${card.subtitle} · •••• ${card.last4}", color = theme.accentMuted, fontSize = 11.sp)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(formatINR(card.balance, maskBalances), color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(theme.accent.copy(alpha = 0.2f))
+                            .border(1.dp, theme.accent.copy(alpha = 0.4f), CircleShape)
+                            .clickable { onEditCard(card) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Rounded.Edit, "Adjust Balance", tint = Color.White, modifier = Modifier.size(13.dp))
+                        Text("Edit", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -1147,65 +1298,255 @@ private fun darkFieldColors(theme: WalletTheme) = OutlinedTextFieldDefaults.colo
 
 @Composable
 private fun AddTransactionDialogContent(
-    theme: WalletTheme, cards: List<WalletCard>, categories: List<String>, onDismiss: () -> Unit,
+    theme: WalletTheme,
+    cards: List<WalletCard>,
+    expenseCategories: List<String>,
+    incomeCategories: List<String>,
+    onDismiss: () -> Unit,
     onSave: (title: String, amount: Double, isIncome: Boolean, category: String, cardId: String) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var isIncome by remember { mutableStateOf(false) }
-    var selectedCategory by remember { mutableStateOf(categories.firstOrNull() ?: "Transport") }
+
+    val activeCategories = if (isIncome) incomeCategories else expenseCategories
+    var selectedCategory by remember(isIncome) { mutableStateOf(activeCategories.firstOrNull() ?: "Others") }
+    var categoryDropdownExpanded by remember { mutableStateOf(false) }
     var showCustomCategory by remember { mutableStateOf(false) }
     var customCategoryText by remember { mutableStateOf("") }
     var selectedCardId by remember { mutableStateOf(cards.firstOrNull()?.id ?: "1") }
 
     SheetCard(theme, "Log Transaction", onDismiss) {
+        // Expense / Income Switcher
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(false to "Expense", true to "Income").forEach { (inc, label) ->
                 val sel = isIncome == inc
-                Box(modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021)).border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).clickable { isIncome = inc }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021))
+                        .border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            isIncome = inc
+                            showCustomCategory = false
+                            customCategoryText = ""
+                        }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
+
+        // Account Selector
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(if (isIncome) "Add to Account" else "Deduct from Account", color = theme.accentMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            Text(
+                if (isIncome) "Add to Account" else "Deduct from Account",
+                color = theme.accentMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium
+            )
             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 cards.forEach { card ->
                     val sel = selectedCardId == card.id
-                    Box(modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(if (sel) theme.accent.copy(alpha = 0.26f) else Color(0xFF140F20)).border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp)).clickable { selectedCardId = card.id }.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) theme.accent.copy(alpha = 0.26f) else Color(0xFF140F20))
+                            .border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                            .clickable { selectedCardId = card.id }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
                         Text("${card.title} (•••• ${card.last4})", color = Color.White, fontSize = 12.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
                     }
                 }
             }
         }
-        OutlinedTextField(value = title, onValueChange = { title = it }, placeholder = { Text("Title (e.g. Coffee)", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
-        OutlinedTextField(value = amountText, onValueChange = { amountText = it }, placeholder = { Text("Amount (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+
+        // Title field: shown for Expense only (for Income, Category serves as the label)
+        if (!isIncome) {
+            OutlinedTextField(
+                value = title,
+                onValueChange = { title = it },
+                placeholder = { Text("Title (e.g. Coffee)", color = theme.accentMuted) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                colors = darkFieldColors(theme)
+            )
+        }
+
+        OutlinedTextField(
+            value = amountText,
+            onValueChange = { amountText = it },
+            placeholder = { Text("Amount (₹)", color = theme.accentMuted) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = darkFieldColors(theme)
+        )
+
+        // Category Dropdown Menu
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Category", color = theme.accentMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                categories.forEach { cat ->
-                    val sel = !showCustomCategory && selectedCategory == cat
-                    Box(modifier = Modifier.clip(CircleShape).background(if (sel) theme.accent.copy(alpha = 0.26f) else Color(0xFF140F20)).border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.12f), CircleShape).clickable { showCustomCategory = false; selectedCategory = cat }.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                        Text(cat, color = Color.White, fontSize = 12.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
-                    }
+            Text(
+                if (isIncome) "Income Category" else "Expense Category",
+                color = theme.accentMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium
+            )
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xFF140F20))
+                        .border(1.dp, if (categoryDropdownExpanded) theme.accent else Color.White.copy(alpha = 0.14f), RoundedCornerShape(14.dp))
+                        .clickable { categoryDropdownExpanded = true }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (showCustomCategory) "+ Add New Category" else selectedCategory,
+                        color = Color.White,
+                        fontSize = 14.sp
+                    )
+                    Icon(
+                        imageVector = if (categoryDropdownExpanded) Icons.Rounded.ArrowDropUp else Icons.Rounded.ArrowDropDown,
+                        contentDescription = "Select Category",
+                        tint = theme.accent
+                    )
                 }
-                Box(modifier = Modifier.clip(CircleShape).background(if (showCustomCategory) theme.accent.copy(alpha = 0.26f) else Color(0xFF140F20)).border(1.dp, if (showCustomCategory) theme.accent else Color.White.copy(alpha = 0.12f), CircleShape).clickable { showCustomCategory = true }.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                    Text("+ Other / New", color = if (showCustomCategory) Color.White else theme.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+
+                DropdownMenu(
+                    expanded = categoryDropdownExpanded,
+                    onDismissRequest = { categoryDropdownExpanded = false },
+                    modifier = Modifier
+                        .background(theme.surfaceAlt)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                ) {
+                    activeCategories.forEach { cat ->
+                        DropdownMenuItem(
+                            text = { Text(cat, color = Color.White, fontSize = 14.sp) },
+                            onClick = {
+                                showCustomCategory = false
+                                selectedCategory = cat
+                                categoryDropdownExpanded = false
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                    DropdownMenuItem(
+                        text = { Text("+ Add New Category", color = theme.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) },
+                        onClick = {
+                            showCustomCategory = true
+                            categoryDropdownExpanded = false
+                        }
+                    )
                 }
             }
+
             if (showCustomCategory) {
-                OutlinedTextField(value = customCategoryText, onValueChange = { customCategoryText = it }, placeholder = { Text("Enter custom category", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+                OutlinedTextField(
+                    value = customCategoryText,
+                    onValueChange = { customCategoryText = it },
+                    placeholder = { Text("Type custom category name", color = theme.accentMuted) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = darkFieldColors(theme)
+                )
             }
         }
+
         Button(
             onClick = {
                 val amt = amountText.toDoubleOrNull() ?: 0.0
-                val finalCategory = if (showCustomCategory) customCategoryText.trim().ifBlank { "Other" } else selectedCategory
-                if (title.isNotBlank() && amt > 0) onSave(title.trim(), amt, isIncome, finalCategory, selectedCardId)
+                val finalCategory = if (showCustomCategory) {
+                    customCategoryText.trim().ifBlank { "Others" }
+                } else {
+                    selectedCategory
+                }
+                val finalTitle = if (isIncome) {
+                    finalCategory
+                } else {
+                    title.trim()
+                }
+                if (finalTitle.isNotBlank() && amt > 0) {
+                    onSave(finalTitle, amt, isIncome, finalCategory, selectedCardId)
+                }
             },
-            modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
-        ) { Text("Save Entry", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+        ) {
+            Text("Save Entry", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun AdjustCardBalanceDialogContent(
+    theme: WalletTheme,
+    card: WalletCard,
+    onDismiss: () -> Unit,
+    onSave: (amount: Double, isAdd: Boolean) -> Unit
+) {
+    var isAdd by remember { mutableStateOf(true) }
+    var amountText by remember { mutableStateOf("") }
+
+    SheetCard(theme, "Adjust · ${card.title}", onDismiss) {
+        Text(
+            "Current Balance: ${formatINR(card.balance, false)}",
+            color = theme.accentMuted,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(true to "+ Add", false to "− Subtract").forEach { (addFlag, label) ->
+                val sel = isAdd == addFlag
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (sel) theme.accent.copy(alpha = 0.25f) else Color(0xFF151021))
+                        .border(1.dp, if (sel) theme.accent else Color.White.copy(alpha = 0.1f), RoundedCornerShape(14.dp))
+                        .clickable { isAdd = addFlag }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        OutlinedTextField(
+            value = amountText,
+            onValueChange = { amountText = it },
+            placeholder = { Text("Enter amount to ${if (isAdd) "add" else "subtract"} (₹)", color = theme.accentMuted) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = darkFieldColors(theme)
+        )
+        val previewDelta = amountText.toDoubleOrNull() ?: 0.0
+        val newBalancePreview = if (isAdd) card.balance + previewDelta else card.balance - previewDelta
+        Text(
+            "New Balance: ${formatINR(newBalancePreview, false)}",
+            color = if (isAdd) Color(0xFF7CE7B5) else Color(0xFFFFD699),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Button(
+            onClick = {
+                val delta = amountText.toDoubleOrNull() ?: 0.0
+                if (delta > 0) onSave(delta, isAdd)
+            },
+            modifier = Modifier.fillMaxWidth().height(50.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)
+        ) {
+            Text("Apply Adjustment", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -1214,7 +1555,7 @@ private fun AddCardDialogContent(theme: WalletTheme, onDismiss: () -> Unit, onSa
     var name by remember { mutableStateOf("") }
     var type by remember { mutableStateOf("LIQUID") }
     var last4 by remember { mutableStateOf("") }
-    var balanceText by remember { mutableStateOf("0") }
+    var balanceText by remember { mutableStateOf("") }
     SheetCard(theme, "Add Wallet Card", onDismiss) {
         OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Card Name (e.g. HDFC Savings)", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1226,49 +1567,40 @@ private fun AddCardDialogContent(theme: WalletTheme, onDismiss: () -> Unit, onSa
             }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = last4, onValueChange = { last4 = it.take(4) }, placeholder = { Text("Last 4", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
-            OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, placeholder = { Text("Balance (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1.5f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = last4, onValueChange = { last4 = it.take(4) }, placeholder = { Text("Last 4 digits", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, placeholder = { Text("Opening Balance (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1.5f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         }
         Button(onClick = { if (name.isNotBlank()) onSave(name.trim(), type, last4.trim(), balanceText.toDoubleOrNull() ?: 0.0) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)) { Text("Add Card", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
-private fun EditNetWorthDialogContent(theme: WalletTheme, primaryCard: WalletCard?, onDismiss: () -> Unit, onSave: (Double) -> Unit) {
-    var balanceText by remember(primaryCard) { mutableStateOf(primaryCard?.balance?.toLong()?.toString() ?: "0") }
-    SheetCard(theme, "Edit Primary Balance", onDismiss) {
-        OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, placeholder = { Text("Balance (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
-        Button(onClick = { onSave(balanceText.toDoubleOrNull() ?: 0.0) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)) { Text("Update Balance", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
-    }
-}
-
-@Composable
 private fun EditBudgetDialogContent(theme: WalletTheme, existing: BudgetItem?, onDismiss: () -> Unit, onSave: (String, Double, Double) -> Unit) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
-    var spent by remember(existing) { mutableStateOf(existing?.spent?.toLong()?.toString() ?: "0") }
-    var limit by remember(existing) { mutableStateOf(existing?.limit?.toLong()?.toString() ?: "5000") }
+    var spent by remember(existing) { mutableStateOf(if (existing != null && existing.spent != 0.0) existing.spent.toLong().toString() else "") }
+    var limit by remember(existing) { mutableStateOf(if (existing != null && existing.limit != 0.0) existing.limit.toLong().toString() else "") }
     SheetCard(theme, if (existing != null) "Edit Budget" else "New Budget", onDismiss) {
-        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Category Name", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Category Name (e.g. Food)", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = spent, onValueChange = { spent = it }, placeholder = { Text("Spent (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
-            OutlinedTextField(value = limit, onValueChange = { limit = it }, placeholder = { Text("Limit (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = spent, onValueChange = { spent = it }, placeholder = { Text("Spent so far (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = limit, onValueChange = { limit = it }, placeholder = { Text("Monthly Limit (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         }
-        Button(onClick = { if (name.isNotBlank()) onSave(name.trim(), spent.toDoubleOrNull() ?: 0.0, limit.toDoubleOrNull() ?: 5000.0) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)) { Text("Save Budget", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+        Button(onClick = { if (name.isNotBlank()) onSave(name.trim(), spent.toDoubleOrNull() ?: 0.0, limit.toDoubleOrNull() ?: 0.0) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)) { Text("Save Budget", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 
 @Composable
 private fun EditGoalDialogContent(theme: WalletTheme, existing: SavingGoal?, onDismiss: () -> Unit, onSave: (String, Double, Double) -> Unit) {
     var name by remember(existing) { mutableStateOf(existing?.name ?: "") }
-    var current by remember(existing) { mutableStateOf(existing?.current?.toLong()?.toString() ?: "0") }
-    var target by remember(existing) { mutableStateOf(existing?.target?.toLong()?.toString() ?: "50000") }
+    var current by remember(existing) { mutableStateOf(if (existing != null && existing.current != 0.0) existing.current.toLong().toString() else "") }
+    var target by remember(existing) { mutableStateOf(if (existing != null && existing.target != 0.0) existing.target.toLong().toString() else "") }
     SheetCard(theme, if (existing != null) "Edit Goal" else "New Savings Goal", onDismiss) {
-        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Goal Name", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+        OutlinedTextField(value = name, onValueChange = { name = it }, placeholder = { Text("Goal Name (e.g. New Phone)", color = theme.accentMuted) }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(value = current, onValueChange = { current = it }, placeholder = { Text("Saved (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
-            OutlinedTextField(value = target, onValueChange = { target = it }, placeholder = { Text("Target (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = current, onValueChange = { current = it }, placeholder = { Text("Already Saved (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
+            OutlinedTextField(value = target, onValueChange = { target = it }, placeholder = { Text("Target Amount (₹)", color = theme.accentMuted) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), colors = darkFieldColors(theme))
         }
-        Button(onClick = { if (name.isNotBlank()) onSave(name.trim(), current.toDoubleOrNull() ?: 0.0, target.toDoubleOrNull() ?: 50000.0) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)) { Text("Save Goal", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+        Button(onClick = { if (name.isNotBlank()) onSave(name.trim(), current.toDoubleOrNull() ?: 0.0, target.toDoubleOrNull() ?: 0.0) }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = RoundedCornerShape(16.dp), colors = ButtonDefaults.buttonColors(containerColor = theme.accent, contentColor = theme.bgBottom)) { Text("Save Goal", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
     }
 }
 

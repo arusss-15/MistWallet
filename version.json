@@ -1,7 +1,7 @@
 {
-  "versionCode": 8,
-  "versionName": "1.7",
-  "releaseNotes": "Fixed a bug where deleting an expense from History did not refund the spent amount in the matching Budget.",
+  "versionCode": 9,
+  "versionName": "1.8",
+  "releaseNotes": "Added Edit Cards balance adjustment (+/-) in Savings tab, removed manual Edit Net Worth button (always auto-calculated), separated Income categories, added dropdown category selector with Others default, simplified Income log, and cleared pre-filled 0s in Budget/Goal forms.",
   "downloadUrl": "https://github.com/arusss-15/MistWallet/releases/latest",
   "apkUrl": "https://github.com/arusss-15/MistWallet/releases/latest/download/app-release.apk"
 }
