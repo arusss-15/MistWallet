@@ -1,7 +1,7 @@
 {
-  "versionCode": 7,
-  "versionName": "1.6",
-  "releaseNotes": "Added one-tap in-app DownloadManager + FileProvider updater, permanent release keystore signing support, and wired directly to arusss-15/MistWallet.",
+  "versionCode": 8,
+  "versionName": "1.7",
+  "releaseNotes": "Fixed a bug where deleting an expense from History did not refund the spent amount in the matching Budget.",
   "downloadUrl": "https://github.com/arusss-15/MistWallet/releases/latest",
   "apkUrl": "https://github.com/arusss-15/MistWallet/releases/latest/download/app-release.apk"
 }
